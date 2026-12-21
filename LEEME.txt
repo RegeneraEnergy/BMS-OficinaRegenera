@@ -1,0 +1,2 @@
+Descomprime en la raiz del repositorio BMS-OficinaRegenera (sobrescribe los 3 ficheros).
+Base: commit c76f503 (feat(PowerHistory/stack): anadir linea Demanda edificio).

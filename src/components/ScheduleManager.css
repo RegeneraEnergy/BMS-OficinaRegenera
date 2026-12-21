@@ -701,3 +701,45 @@
   font-weight: 700;
 }
 .sch-cal-day.festivo:hover { background: #d97706; }
+
+/* ── Modo frío / calor por tramo ─────────────────────────────────────────── */
+.sch-tramo-modo-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sch-modo-btns {
+  display: flex;
+  gap: 6px;
+}
+.sch-modo-btn {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 6px;
+  border: 1.5px solid #cbd5e1;
+  background: #fff;
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #64748b;
+  cursor: pointer;
+  transition: all 0.15s;
+}
+.sch-modo-btn:hover:not(.on) { border-color: #94a3b8; background: #f1f5f9; }
+.sch-modo-btn.mantener.on { background: #e2e8f0; border-color: #94a3b8; color: #334155; }
+.sch-modo-btn.frio.on     { background: #0891b2; border-color: #0891b2; color: #fff; }
+.sch-modo-btn.calor.on    { background: #ea580c; border-color: #ea580c; color: #fff; }
+.sch-modo-hint {
+  flex-basis: 100%;
+  font-size: 0.7rem;
+  color: #64748b;
+}
+
+.sch-modo-badge {
+  border-radius: 6px;
+  padding: 1px 7px;
+  font-size: 0.73rem;
+  font-weight: 700;
+}
+.sch-modo-badge.frio  { background: #cffafe; color: #0e7490; }
+.sch-modo-badge.calor { background: #ffedd5; color: #c2410c; }

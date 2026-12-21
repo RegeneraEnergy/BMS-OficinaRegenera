@@ -20,7 +20,14 @@ const TRAMO_VACIO = {
   hysteresis:      1.0,
   compressors:     [false, false, false, false],
   pararMaquina:    true,
+  modo:            null,   // null = mantener el modo actual del equipo | 'frio' | 'calor'
 };
+
+const MODOS = [
+  { value: null,    label: 'Mantener',  cls: 'mantener' },
+  { value: 'frio',  label: '❄️ Frío',   cls: 'frio'     },
+  { value: 'calor', label: '🔥 Calor',  cls: 'calor'    },
+];
 
 const FORM_VACIO = {
   tipo:      'semanal',
@@ -172,6 +179,7 @@ export default function ScheduleManager({ onClose }) {
         horaFin:    last?.horaFin  ? last.horaFin.replace(/(\d+):(\d+)/, (_, h, m) => `${String(Math.min(+h+1,23)).padStart(2,'0')}:${m}`) : '09:00',
         setpoint:   last?.setpoint   ?? 22.0,
         hysteresis: last?.hysteresis ?? 1.0,
+        modo:       last?.modo       ?? null,
       }],
     };
   });
@@ -280,6 +288,11 @@ export default function ScheduleManager({ onClose }) {
                                 ? <span className="sch-hora-arranque">▶ {t.horaInicio}</span>
                                 : <span className="sch-hora-cambio">↺ {t.horaInicio}</span>
                               }
+                              {(t.modo === 'frio' || t.modo === 'calor') && (
+                                <span className={`sch-modo-badge ${t.modo}`}>
+                                  {t.modo === 'frio' ? '❄️ Frío' : '🔥 Calor'}
+                                </span>
+                              )}
                               <span className="sch-setpoint-badge">{t.setpoint}°C ±{t.hysteresis}°C</span>
                               {t.compressors?.some(c => c) && (
                                 <span className="sch-comp-off-badge">
@@ -446,6 +459,24 @@ export default function ScheduleManager({ onClose }) {
                                   <span>°C</span>
                                 </div>
                               </div>
+                            </div>
+                            <div className="sch-tramo-modo-row">
+                              <span className="sch-tramo-time-label">Modo de funcionamiento</span>
+                              <div className="sch-modo-btns">
+                                {MODOS.map(m => (
+                                  <button key={m.cls} type="button"
+                                    className={`sch-modo-btn ${m.cls} ${(t.modo ?? null) === m.value ? 'on' : ''}`}
+                                    onClick={() => updateTramo(i, 'modo', m.value)}
+                                  >{m.label}</button>
+                                ))}
+                              </div>
+                              {t.modo && (
+                                <span className="sch-modo-hint">
+                                  {t.arrancarMaquina === false
+                                    ? '⚠ El equipo solo cambia de modo con la máquina parada: con «Arrancar máquina al inicio» desmarcado el cambio fallará si está en marcha.'
+                                    : 'Se cambia con la máquina parada y después se arranca. La consigna se aplica al modo elegido.'}
+                                </span>
+                              )}
                             </div>
                             <div className="sch-tramo-opts">
                               <label className="sch-tramo-check">

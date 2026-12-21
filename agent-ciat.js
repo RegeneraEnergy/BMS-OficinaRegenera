@@ -250,12 +250,15 @@ function iniciarCron() {
           if (tramo.horaInicio === hhmm) {
             const arrancar = tramo.arrancarMaquina !== false;
             const cmd = {
+              // 'frio' | 'calor' | null (mantener). Solo se aplica al inicio del tramo:
+              // el equipo exige máquina parada para cambiar de modo (ver cambiarModo).
+              modo:        tramo.modo === 'frio' || tramo.modo === 'calor' ? tramo.modo : null,
               maquina:     arrancar ? true : estadoActual.maquina,
               setpoint:    tramo.setpoint,
               hysteresis:  tramo.hysteresis,
               compressors: tramo.compressors ?? [false, false, false, false],
             };
-            console.log(`[cron][${tipo}] "${p.nombre}" ${hhmm} maquina=${cmd.maquina} setpoint=${cmd.setpoint}°C`);
+            console.log(`[cron][${tipo}] "${p.nombre}" ${hhmm} maquina=${cmd.maquina} modo=${cmd.modo ?? 'sin cambio'} setpoint=${cmd.setpoint}°C`);
             await ejecutarEnCIAT(cmd).catch(e => console.error('[cron]', e.message));
           }
           if (tramo.horaFin === hhmm && tramo.pararMaquina !== false) {
