@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   LineChart, Line, AreaChart, Area, BarChart, Bar,
   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
@@ -212,7 +212,8 @@ export default function HistoricalData({ canControl = true, liveData }) {
   const [tabFieldsLoading, setTabFieldsLoading] = useState(true);
 
   const [selectedFields, setSelectedFields]   = useState({ clima: new Set(), inversor: new Set() });
-  const [activeGroup, setActiveGroup]         = useState({ clima: '', inversor: '' });
+  const [openGroup, setOpenGroup]             = useState(null); // grupo cuyo desplegable está abierto
+  const selectorRef = useRef(null);
 
   const [draftFrom, setDraftFrom]     = useState(toLocalInput(defaultFrom));
   const [draftTo,   setDraftTo]       = useState(toLocalInput(now));
@@ -251,10 +252,6 @@ export default function HistoricalData({ canControl = true, liveData }) {
         clima:    new Set(clima.slice(0, 3)),
         inversor: new Set(inversor.slice(0, 3)),
       });
-      setActiveGroup({
-        clima:    clima.length    > 0 ? groupFromKey(clima[0])    : '',
-        inversor: inversor.length > 0 ? groupFromKey(inversor[0]) : '',
-      });
       setTabFieldsLoading(false);
     }
     init().catch(() => { if (!cancelled) setTabFieldsLoading(false); });
@@ -271,7 +268,6 @@ export default function HistoricalData({ canControl = true, liveData }) {
         if (cancelled) return;
         setTabFields(prev => ({ ...prev, clima: fields }));
         setSelectedFields(prev => ({ ...prev, clima: new Set(fields.slice(0, 3)) }));
-        setActiveGroup(prev => ({ ...prev, clima: fields.length > 0 ? groupFromKey(fields[0]) : '' }));
       })
       .catch(() => {});
     return () => { cancelled = true; };
@@ -357,15 +353,33 @@ export default function HistoricalData({ canControl = true, liveData }) {
     setSelectedFields(prev => ({ ...prev, [activeTab]: new Set() }));
   }, [activeTab]);
 
-  const selectGroup = useCallback((group) => {
+  // Marca (on) o desmarca todas las variables de un grupo sin tocar las de los demás
+  const setGroupSelection = useCallback((group, on) => {
     const keys = (tabFields[activeTab] ?? []).filter(k => groupFromKey(k) === group);
-    setSelectedFields(prev => ({ ...prev, [activeTab]: new Set(keys) }));
+    setSelectedFields(prev => {
+      const next = new Set(prev[activeTab]);
+      keys.forEach(k => (on ? next.add(k) : next.delete(k)));
+      return { ...prev, [activeTab]: next };
+    });
   }, [activeTab, tabFields]);
+
+  // Cierra el desplegable al hacer clic fuera o pulsar Escape, y al cambiar de pestaña
+  useEffect(() => { setOpenGroup(null); }, [activeTab, climaSubId]);
+  useEffect(() => {
+    if (!openGroup) return;
+    const onDown = (e) => { if (selectorRef.current && !selectorRef.current.contains(e.target)) setOpenGroup(null); };
+    const onKey  = (e) => { if (e.key === 'Escape') setOpenGroup(null); };
+    document.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [openGroup]);
 
   /* ── Derivados ──────────────────────────────────────────────────────────── */
   const currentFields   = useMemo(() => tabFields[activeTab]     ?? [], [tabFields, activeTab]);
   const currentSelected = useMemo(() => selectedFields[activeTab] ?? new Set(), [selectedFields, activeTab]);
-  const currentGroup    = activeGroup[activeTab]  ?? '';
 
   const currentGroups = useMemo(() => {
     const groups = [...new Set(currentFields.map(groupFromKey))];
@@ -379,9 +393,12 @@ export default function HistoricalData({ canControl = true, liveData }) {
     });
   }, [currentFields]);
 
-  const fieldsInGroup = useMemo(() => (
-    currentFields.filter(k => groupFromKey(k) === currentGroup)
-  ), [currentFields, currentGroup]);
+  // Variables de cada grupo, en el orden en que llegan de la API
+  const fieldsByGroup = useMemo(() => {
+    const map = {};
+    currentFields.forEach(k => { (map[groupFromKey(k)] ??= []).push(k); });
+    return map;
+  }, [currentFields]);
 
   const activeMetrics = useMemo(() => (
     [...currentSelected]
@@ -582,20 +599,58 @@ export default function HistoricalData({ canControl = true, liveData }) {
           <div className="fields-loading-msg">No se encontraron variables para este origen.</div>
         ) : (
           <>
-            {/* Botones de grupo + acciones en la misma línea */}
-            <div className="clima-groups">
-              {currentGroups.map(g => (
-                <button
-                  key={g}
-                  className={`clima-group-btn ${currentGroup === g ? 'active' : ''}`}
-                  onClick={() => {
-                    setActiveGroup(prev => ({ ...prev, [activeTab]: g }));
-                    selectGroup(g);
-                  }}
-                >
-                  {g}
-                </button>
-              ))}
+            {/* Series a mostrar: un desplegable por grupo, con contador de seleccionadas */}
+            <div className="series-picker" ref={selectorRef}>
+              <span className="series-picker-label">Series a mostrar:</span>
+              {currentGroups.map(g => {
+                const keys     = fieldsByGroup[g] ?? [];
+                const nSel     = keys.filter(k => currentSelected.has(k)).length;
+                const isOpen   = openGroup === g;
+                return (
+                  <div key={g} className="series-dd">
+                    <button
+                      type="button"
+                      className={`series-dd-btn ${isOpen ? 'open' : ''} ${nSel > 0 ? 'has-sel' : ''}`}
+                      aria-expanded={isOpen}
+                      onClick={() => setOpenGroup(isOpen ? null : g)}
+                    >
+                      <span className="series-dd-name">{g}</span>
+                      <span className="series-dd-count">{nSel}</span>
+                      <span className="series-dd-caret">{isOpen ? '▲' : '▼'}</span>
+                    </button>
+
+                    {isOpen && (
+                      <div className="series-dd-panel">
+                        <div className="series-dd-actions">
+                          <button type="button" className="series-dd-link" onClick={() => setGroupSelection(g, true)}>Todas</button>
+                          <button type="button" className="series-dd-link" onClick={() => setGroupSelection(g, false)}>Ninguna</button>
+                        </div>
+                        <div className="series-dd-list">
+                          {keys.map(key => {
+                            const color = fieldColor(key, currentFields);
+                            const sel   = currentSelected.has(key);
+                            return (
+                              <div key={key} className="series-item">
+                                <span className="series-item-name">
+                                  <span className="series-item-swatch" style={{ background: color }} />
+                                  {prettifyKey(key)}
+                                </span>
+                                <button
+                                  type="button"
+                                  className={`series-pill ${sel ? 'on' : ''}`}
+                                  style={sel ? { borderColor: color, background: color + '26', color: '#1e293b' } : {}}
+                                  aria-pressed={sel}
+                                  onClick={() => toggleField(key)}
+                                >{sel ? 'Mostrada' : 'Mostrar'}</button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
               {activeTab !== 'clima' && (
                 <div className="selector-actions">
                   <button className="clima-group-btn select-all-btn" onClick={selectAll}>
@@ -604,25 +659,6 @@ export default function HistoricalData({ canControl = true, liveData }) {
                   <button className="clima-group-btn" onClick={clearAll}>Limpiar</button>
                 </div>
               )}
-            </div>
-
-            {/* Chips del grupo activo */}
-            <div className="clima-chips">
-              {fieldsInGroup.map(key => {
-                const color = fieldColor(key, currentFields);
-                const sel   = currentSelected.has(key);
-                return (
-                  <button
-                    key={key}
-                    className={`clima-chip ${sel ? 'selected' : ''}`}
-                    style={sel ? { borderColor: color, background: color + '22', color } : {}}
-                    onClick={() => toggleField(key)}
-                  >
-                    <span className="chip-dot" style={{ background: color }} />
-                    {prettifyKey(key)}
-                  </button>
-                );
-              })}
             </div>
           </>
         )}

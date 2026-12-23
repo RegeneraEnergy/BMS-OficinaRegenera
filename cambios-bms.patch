@@ -1,0 +1,453 @@
+diff --git a/agent-ciat.js b/agent-ciat.js
+index 65ea405..f2f400a 100644
+--- a/agent-ciat.js
++++ b/agent-ciat.js
+@@ -250,12 +250,15 @@ function iniciarCron() {
+           if (tramo.horaInicio === hhmm) {
+             const arrancar = tramo.arrancarMaquina !== false;
+             const cmd = {
++              // 'frio' | 'calor' | null (mantener). Solo se aplica al inicio del tramo:
++              // el equipo exige máquina parada para cambiar de modo (ver cambiarModo).
++              modo:        tramo.modo === 'frio' || tramo.modo === 'calor' ? tramo.modo : null,
+               maquina:     arrancar ? true : estadoActual.maquina,
+               setpoint:    tramo.setpoint,
+               hysteresis:  tramo.hysteresis,
+               compressors: tramo.compressors ?? [false, false, false, false],
+             };
+-            console.log(`[cron][${tipo}] "${p.nombre}" ${hhmm} maquina=${cmd.maquina} setpoint=${cmd.setpoint}°C`);
++            console.log(`[cron][${tipo}] "${p.nombre}" ${hhmm} maquina=${cmd.maquina} modo=${cmd.modo ?? 'sin cambio'} setpoint=${cmd.setpoint}°C`);
+             await ejecutarEnCIAT(cmd).catch(e => console.error('[cron]', e.message));
+           }
+           if (tramo.horaFin === hhmm && tramo.pararMaquina !== false) {
+diff --git a/src/components/HistoricalData.css b/src/components/HistoricalData.css
+index 9739173..52f4e15 100644
+--- a/src/components/HistoricalData.css
++++ b/src/components/HistoricalData.css
+@@ -666,3 +666,121 @@
+   border-color: #2563eb;
+   background: #ffffff;
+ }
++
++/* ── Selector de series: desplegable por grupo ─────────────────────────────── */
++.series-picker {
++  display: flex;
++  flex-wrap: wrap;
++  align-items: center;
++  gap: 10px;
++  margin-bottom: 8px;
++}
++.series-picker-label {
++  font-size: 0.78rem;
++  font-weight: 600;
++  color: #64748b;
++  white-space: nowrap;
++}
++.series-dd { position: relative; }
++.series-dd-btn {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  padding: 7px 14px;
++  background: #fff;
++  border: 1.5px solid #cbd5e1;
++  border-radius: 10px;
++  font-size: 0.82rem;
++  font-weight: 600;
++  color: #334155;
++  cursor: pointer;
++  transition: border-color 0.15s, background 0.15s;
++}
++.series-dd-btn:hover { border-color: #94a3b8; }
++.series-dd-btn.has-sel { border-color: #6366f1; }
++.series-dd-btn.open { background: #eef2ff; border-color: #6366f1; }
++.series-dd-count {
++  min-width: 20px;
++  padding: 1px 7px;
++  border-radius: 999px;
++  background: #e2e8f0;
++  color: #64748b;
++  font-size: 0.7rem;
++  font-weight: 700;
++  text-align: center;
++}
++.series-dd-btn.has-sel .series-dd-count { background: #4f46e5; color: #fff; }
++.series-dd-caret { font-size: 0.6rem; color: #64748b; }
++
++.series-dd-panel {
++  position: absolute;
++  top: calc(100% + 6px);
++  left: 0;
++  z-index: 50;
++  min-width: 300px;
++  max-width: min(420px, calc(100vw - 32px));
++  padding: 12px 14px;
++  background: #fff;
++  border: 1px solid #c7d2fe;
++  border-radius: 12px;
++  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.16);
++}
++.series-dd-actions {
++  display: flex;
++  gap: 14px;
++  padding-bottom: 8px;
++  margin-bottom: 4px;
++  border-bottom: 1px solid #e2e8f0;
++}
++.series-dd-link {
++  padding: 0;
++  background: none;
++  border: none;
++  font-size: 0.8rem;
++  font-weight: 700;
++  color: #3730a3;
++  text-decoration: underline;
++  cursor: pointer;
++}
++.series-dd-link:hover { color: #1e1b4b; }
++.series-dd-list {
++  max-height: 340px;
++  overflow-y: auto;
++  padding-right: 4px;
++}
++.series-item {
++  display: flex;
++  align-items: center;
++  justify-content: space-between;
++  gap: 12px;
++  padding: 7px 0;
++}
++.series-item + .series-item { border-top: 1px solid #f1f5f9; }
++.series-item-name {
++  display: flex;
++  align-items: center;
++  gap: 8px;
++  font-size: 0.82rem;
++  font-weight: 600;
++  color: #1e293b;
++}
++.series-item-swatch {
++  width: 14px;
++  height: 3px;
++  border-radius: 2px;
++  flex-shrink: 0;
++}
++.series-pill {
++  flex-shrink: 0;
++  padding: 4px 12px;
++  background: #f1f5f9;
++  border: 1px solid #cbd5e1;
++  border-radius: 6px;
++  font-size: 0.74rem;
++  font-weight: 600;
++  color: #94a3b8;
++  cursor: pointer;
++  transition: all 0.15s;
++}
++.series-pill:hover:not(.on) { background: #e2e8f0; color: #64748b; }
++.series-pill.on { font-weight: 700; }
+diff --git a/src/components/HistoricalData.js b/src/components/HistoricalData.js
+index 7796f0d..753400c 100644
+--- a/src/components/HistoricalData.js
++++ b/src/components/HistoricalData.js
+@@ -1,4 +1,4 @@
+-import React, { useState, useMemo, useEffect, useCallback } from 'react';
++import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
+ import {
+   LineChart, Line, AreaChart, Area, BarChart, Bar,
+   XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
+@@ -212,7 +212,8 @@ export default function HistoricalData({ canControl = true, liveData }) {
+   const [tabFieldsLoading, setTabFieldsLoading] = useState(true);
+ 
+   const [selectedFields, setSelectedFields]   = useState({ clima: new Set(), inversor: new Set() });
+-  const [activeGroup, setActiveGroup]         = useState({ clima: '', inversor: '' });
++  const [openGroup, setOpenGroup]             = useState(null); // grupo cuyo desplegable está abierto
++  const selectorRef = useRef(null);
+ 
+   const [draftFrom, setDraftFrom]     = useState(toLocalInput(defaultFrom));
+   const [draftTo,   setDraftTo]       = useState(toLocalInput(now));
+@@ -251,10 +252,6 @@ export default function HistoricalData({ canControl = true, liveData }) {
+         clima:    new Set(clima.slice(0, 3)),
+         inversor: new Set(inversor.slice(0, 3)),
+       });
+-      setActiveGroup({
+-        clima:    clima.length    > 0 ? groupFromKey(clima[0])    : '',
+-        inversor: inversor.length > 0 ? groupFromKey(inversor[0]) : '',
+-      });
+       setTabFieldsLoading(false);
+     }
+     init().catch(() => { if (!cancelled) setTabFieldsLoading(false); });
+@@ -271,7 +268,6 @@ export default function HistoricalData({ canControl = true, liveData }) {
+         if (cancelled) return;
+         setTabFields(prev => ({ ...prev, clima: fields }));
+         setSelectedFields(prev => ({ ...prev, clima: new Set(fields.slice(0, 3)) }));
+-        setActiveGroup(prev => ({ ...prev, clima: fields.length > 0 ? groupFromKey(fields[0]) : '' }));
+       })
+       .catch(() => {});
+     return () => { cancelled = true; };
+@@ -357,15 +353,33 @@ export default function HistoricalData({ canControl = true, liveData }) {
+     setSelectedFields(prev => ({ ...prev, [activeTab]: new Set() }));
+   }, [activeTab]);
+ 
+-  const selectGroup = useCallback((group) => {
++  // Marca (on) o desmarca todas las variables de un grupo sin tocar las de los demás
++  const setGroupSelection = useCallback((group, on) => {
+     const keys = (tabFields[activeTab] ?? []).filter(k => groupFromKey(k) === group);
+-    setSelectedFields(prev => ({ ...prev, [activeTab]: new Set(keys) }));
++    setSelectedFields(prev => {
++      const next = new Set(prev[activeTab]);
++      keys.forEach(k => (on ? next.add(k) : next.delete(k)));
++      return { ...prev, [activeTab]: next };
++    });
+   }, [activeTab, tabFields]);
+ 
++  // Cierra el desplegable al hacer clic fuera o pulsar Escape, y al cambiar de pestaña
++  useEffect(() => { setOpenGroup(null); }, [activeTab, climaSubId]);
++  useEffect(() => {
++    if (!openGroup) return;
++    const onDown = (e) => { if (selectorRef.current && !selectorRef.current.contains(e.target)) setOpenGroup(null); };
++    const onKey  = (e) => { if (e.key === 'Escape') setOpenGroup(null); };
++    document.addEventListener('mousedown', onDown);
++    window.addEventListener('keydown', onKey);
++    return () => {
++      document.removeEventListener('mousedown', onDown);
++      window.removeEventListener('keydown', onKey);
++    };
++  }, [openGroup]);
++
+   /* ── Derivados ──────────────────────────────────────────────────────────── */
+   const currentFields   = useMemo(() => tabFields[activeTab]     ?? [], [tabFields, activeTab]);
+   const currentSelected = useMemo(() => selectedFields[activeTab] ?? new Set(), [selectedFields, activeTab]);
+-  const currentGroup    = activeGroup[activeTab]  ?? '';
+ 
+   const currentGroups = useMemo(() => {
+     const groups = [...new Set(currentFields.map(groupFromKey))];
+@@ -379,9 +393,12 @@ export default function HistoricalData({ canControl = true, liveData }) {
+     });
+   }, [currentFields]);
+ 
+-  const fieldsInGroup = useMemo(() => (
+-    currentFields.filter(k => groupFromKey(k) === currentGroup)
+-  ), [currentFields, currentGroup]);
++  // Variables de cada grupo, en el orden en que llegan de la API
++  const fieldsByGroup = useMemo(() => {
++    const map = {};
++    currentFields.forEach(k => { (map[groupFromKey(k)] ??= []).push(k); });
++    return map;
++  }, [currentFields]);
+ 
+   const activeMetrics = useMemo(() => (
+     [...currentSelected]
+@@ -582,20 +599,58 @@ export default function HistoricalData({ canControl = true, liveData }) {
+           <div className="fields-loading-msg">No se encontraron variables para este origen.</div>
+         ) : (
+           <>
+-            {/* Botones de grupo + acciones en la misma línea */}
+-            <div className="clima-groups">
+-              {currentGroups.map(g => (
+-                <button
+-                  key={g}
+-                  className={`clima-group-btn ${currentGroup === g ? 'active' : ''}`}
+-                  onClick={() => {
+-                    setActiveGroup(prev => ({ ...prev, [activeTab]: g }));
+-                    selectGroup(g);
+-                  }}
+-                >
+-                  {g}
+-                </button>
+-              ))}
++            {/* Series a mostrar: un desplegable por grupo, con contador de seleccionadas */}
++            <div className="series-picker" ref={selectorRef}>
++              <span className="series-picker-label">Series a mostrar:</span>
++              {currentGroups.map(g => {
++                const keys     = fieldsByGroup[g] ?? [];
++                const nSel     = keys.filter(k => currentSelected.has(k)).length;
++                const isOpen   = openGroup === g;
++                return (
++                  <div key={g} className="series-dd">
++                    <button
++                      type="button"
++                      className={`series-dd-btn ${isOpen ? 'open' : ''} ${nSel > 0 ? 'has-sel' : ''}`}
++                      aria-expanded={isOpen}
++                      onClick={() => setOpenGroup(isOpen ? null : g)}
++                    >
++                      <span className="series-dd-name">{g}</span>
++                      <span className="series-dd-count">{nSel}</span>
++                      <span className="series-dd-caret">{isOpen ? '▲' : '▼'}</span>
++                    </button>
++
++                    {isOpen && (
++                      <div className="series-dd-panel">
++                        <div className="series-dd-actions">
++                          <button type="button" className="series-dd-link" onClick={() => setGroupSelection(g, true)}>Todas</button>
++                          <button type="button" className="series-dd-link" onClick={() => setGroupSelection(g, false)}>Ninguna</button>
++                        </div>
++                        <div className="series-dd-list">
++                          {keys.map(key => {
++                            const color = fieldColor(key, currentFields);
++                            const sel   = currentSelected.has(key);
++                            return (
++                              <div key={key} className="series-item">
++                                <span className="series-item-name">
++                                  <span className="series-item-swatch" style={{ background: color }} />
++                                  {prettifyKey(key)}
++                                </span>
++                                <button
++                                  type="button"
++                                  className={`series-pill ${sel ? 'on' : ''}`}
++                                  style={sel ? { borderColor: color, background: color + '26', color: '#1e293b' } : {}}
++                                  aria-pressed={sel}
++                                  onClick={() => toggleField(key)}
++                                >{sel ? 'Mostrada' : 'Mostrar'}</button>
++                              </div>
++                            );
++                          })}
++                        </div>
++                      </div>
++                    )}
++                  </div>
++                );
++              })}
+               {activeTab !== 'clima' && (
+                 <div className="selector-actions">
+                   <button className="clima-group-btn select-all-btn" onClick={selectAll}>
+@@ -605,25 +660,6 @@ export default function HistoricalData({ canControl = true, liveData }) {
+                 </div>
+               )}
+             </div>
+-
+-            {/* Chips del grupo activo */}
+-            <div className="clima-chips">
+-              {fieldsInGroup.map(key => {
+-                const color = fieldColor(key, currentFields);
+-                const sel   = currentSelected.has(key);
+-                return (
+-                  <button
+-                    key={key}
+-                    className={`clima-chip ${sel ? 'selected' : ''}`}
+-                    style={sel ? { borderColor: color, background: color + '22', color } : {}}
+-                    onClick={() => toggleField(key)}
+-                  >
+-                    <span className="chip-dot" style={{ background: color }} />
+-                    {prettifyKey(key)}
+-                  </button>
+-                );
+-              })}
+-            </div>
+           </>
+         )}
+       </div>
+diff --git a/src/components/ScheduleManager.css b/src/components/ScheduleManager.css
+index 0fab62a..a45b56d 100644
+--- a/src/components/ScheduleManager.css
++++ b/src/components/ScheduleManager.css
+@@ -701,3 +701,45 @@
+   font-weight: 700;
+ }
+ .sch-cal-day.festivo:hover { background: #d97706; }
++
++/* ── Modo frío / calor por tramo ─────────────────────────────────────────── */
++.sch-tramo-modo-row {
++  display: flex;
++  align-items: center;
++  gap: 10px;
++  flex-wrap: wrap;
++}
++.sch-modo-btns {
++  display: flex;
++  gap: 6px;
++}
++.sch-modo-btn {
++  height: 28px;
++  padding: 0 12px;
++  border-radius: 6px;
++  border: 1.5px solid #cbd5e1;
++  background: #fff;
++  font-size: 0.74rem;
++  font-weight: 700;
++  color: #64748b;
++  cursor: pointer;
++  transition: all 0.15s;
++}
++.sch-modo-btn:hover:not(.on) { border-color: #94a3b8; background: #f1f5f9; }
++.sch-modo-btn.mantener.on { background: #e2e8f0; border-color: #94a3b8; color: #334155; }
++.sch-modo-btn.frio.on     { background: #0891b2; border-color: #0891b2; color: #fff; }
++.sch-modo-btn.calor.on    { background: #ea580c; border-color: #ea580c; color: #fff; }
++.sch-modo-hint {
++  flex-basis: 100%;
++  font-size: 0.7rem;
++  color: #64748b;
++}
++
++.sch-modo-badge {
++  border-radius: 6px;
++  padding: 1px 7px;
++  font-size: 0.73rem;
++  font-weight: 700;
++}
++.sch-modo-badge.frio  { background: #cffafe; color: #0e7490; }
++.sch-modo-badge.calor { background: #ffedd5; color: #c2410c; }
+diff --git a/src/components/ScheduleManager.js b/src/components/ScheduleManager.js
+index fe82594..3dd39df 100644
+--- a/src/components/ScheduleManager.js
++++ b/src/components/ScheduleManager.js
+@@ -20,8 +20,15 @@ const TRAMO_VACIO = {
+   hysteresis:      1.0,
+   compressors:     [false, false, false, false],
+   pararMaquina:    true,
++  modo:            null,   // null = mantener el modo actual del equipo | 'frio' | 'calor'
+ };
+ 
++const MODOS = [
++  { value: null,    label: 'Mantener',  cls: 'mantener' },
++  { value: 'frio',  label: '❄️ Frío',   cls: 'frio'     },
++  { value: 'calor', label: '🔥 Calor',  cls: 'calor'    },
++];
++
+ const FORM_VACIO = {
+   tipo:      'semanal',
+   nombre:    '',
+@@ -172,6 +179,7 @@ export default function ScheduleManager({ onClose }) {
+         horaFin:    last?.horaFin  ? last.horaFin.replace(/(\d+):(\d+)/, (_, h, m) => `${String(Math.min(+h+1,23)).padStart(2,'0')}:${m}`) : '09:00',
+         setpoint:   last?.setpoint   ?? 22.0,
+         hysteresis: last?.hysteresis ?? 1.0,
++        modo:       last?.modo       ?? null,
+       }],
+     };
+   });
+@@ -280,6 +288,11 @@ export default function ScheduleManager({ onClose }) {
+                                 ? <span className="sch-hora-arranque">▶ {t.horaInicio}</span>
+                                 : <span className="sch-hora-cambio">↺ {t.horaInicio}</span>
+                               }
++                              {(t.modo === 'frio' || t.modo === 'calor') && (
++                                <span className={`sch-modo-badge ${t.modo}`}>
++                                  {t.modo === 'frio' ? '❄️ Frío' : '🔥 Calor'}
++                                </span>
++                              )}
+                               <span className="sch-setpoint-badge">{t.setpoint}°C ±{t.hysteresis}°C</span>
+                               {t.compressors?.some(c => c) && (
+                                 <span className="sch-comp-off-badge">
+@@ -447,6 +460,24 @@ export default function ScheduleManager({ onClose }) {
+                                 </div>
+                               </div>
+                             </div>
++                            <div className="sch-tramo-modo-row">
++                              <span className="sch-tramo-time-label">Modo de funcionamiento</span>
++                              <div className="sch-modo-btns">
++                                {MODOS.map(m => (
++                                  <button key={m.cls} type="button"
++                                    className={`sch-modo-btn ${m.cls} ${(t.modo ?? null) === m.value ? 'on' : ''}`}
++                                    onClick={() => updateTramo(i, 'modo', m.value)}
++                                  >{m.label}</button>
++                                ))}
++                              </div>
++                              {t.modo && (
++                                <span className="sch-modo-hint">
++                                  {t.arrancarMaquina === false
++                                    ? '⚠ El equipo solo cambia de modo con la máquina parada: con «Arrancar máquina al inicio» desmarcado el cambio fallará si está en marcha.'
++                                    : 'Se cambia con la máquina parada y después se arranca. La consigna se aplica al modo elegido.'}
++                                </span>
++                              )}
++                            </div>
+                             <div className="sch-tramo-opts">
+                               <label className="sch-tramo-check">
+                                 <input type="checkbox"
