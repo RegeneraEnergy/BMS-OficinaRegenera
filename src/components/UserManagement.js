@@ -18,7 +18,10 @@ export default function UserManagement({ onClose }) {
     setLoading(true);
     try {
       const res = await apiFetch('/api/admin/users');
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.error ? `HTTP ${res.status}: ${body.error}` : `HTTP ${res.status}`);
+      }
       setUsers(await res.json());
     } catch (e) {
       setFeedback({ type: 'err', msg: `Error cargando usuarios: ${e.message}` });

@@ -1,2 +1,2 @@
-Descomprime en la raiz del repositorio BMS-OficinaRegenera (sobrescribe los 5 ficheros).
+Descomprime en la raiz del repositorio BMS-OficinaRegenera (sobrescribe 7 ficheros).
 Base: commit c76f503.

@@ -873,12 +873,18 @@ app.delete('/api/schedule/:id', async (req, res) => {
 // ── Gestión de usuarios (admin) ──────────────────────────────────────────────
 app.get('/api/admin/users', requireAdmin, async (req, res) => {
   try {
+    // Se ordena aquí y no en la consulta: Cosmos DB rechaza ordenar por dos campos
+    // sin un índice compuesto, y la colección solo tiene unos pocos usuarios.
     const users = await db.collection('users')
       .find({}, { projection: { hash: 0 } })
-      .sort({ role: 1, username: 1 })
       .toArray();
+    const cmp = (a, b) => String(a ?? '').localeCompare(String(b ?? ''));
+    users.sort((a, b) => cmp(a.role, b.role) || cmp(a.username, b.username));
     res.json(users);
-  } catch (err) { res.status(500).json({ error: err.message }); }
+  } catch (err) {
+    console.error('[GET /api/admin/users] ERROR:', err.message);
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.put('/api/admin/users/:username/password', requireAdmin, async (req, res) => {

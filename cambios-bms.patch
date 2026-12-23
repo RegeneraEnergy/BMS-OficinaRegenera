@@ -19,6 +19,31 @@ index 65ea405..f2f400a 100644
              await ejecutarEnCIAT(cmd).catch(e => console.error('[cron]', e.message));
            }
            if (tramo.horaFin === hhmm && tramo.pararMaquina !== false) {
+diff --git a/server.js b/server.js
+index 88ae60d..3d2533d 100644
+--- a/server.js
++++ b/server.js
+@@ -873,12 +873,18 @@ app.delete('/api/schedule/:id', async (req, res) => {
+ // ── Gestión de usuarios (admin) ──────────────────────────────────────────────
+ app.get('/api/admin/users', requireAdmin, async (req, res) => {
+   try {
++    // Se ordena aquí y no en la consulta: Cosmos DB rechaza ordenar por dos campos
++    // sin un índice compuesto, y la colección solo tiene unos pocos usuarios.
+     const users = await db.collection('users')
+       .find({}, { projection: { hash: 0 } })
+-      .sort({ role: 1, username: 1 })
+       .toArray();
++    const cmp = (a, b) => String(a ?? '').localeCompare(String(b ?? ''));
++    users.sort((a, b) => cmp(a.role, b.role) || cmp(a.username, b.username));
+     res.json(users);
+-  } catch (err) { res.status(500).json({ error: err.message }); }
++  } catch (err) {
++    console.error('[GET /api/admin/users] ERROR:', err.message);
++    res.status(500).json({ error: err.message });
++  }
+ });
+ 
+ app.put('/api/admin/users/:username/password', requireAdmin, async (req, res) => {
 diff --git a/src/components/HistoricalData.css b/src/components/HistoricalData.css
 index 9739173..e72ca95 100644
 --- a/src/components/HistoricalData.css
@@ -804,3 +829,19 @@ index fe82594..3dd39df 100644
                              <div className="sch-tramo-opts">
                                <label className="sch-tramo-check">
                                  <input type="checkbox"
+diff --git a/src/components/UserManagement.js b/src/components/UserManagement.js
+index 0441f9d..703a357 100644
+--- a/src/components/UserManagement.js
++++ b/src/components/UserManagement.js
+@@ -18,7 +18,10 @@ export default function UserManagement({ onClose }) {
+     setLoading(true);
+     try {
+       const res = await apiFetch('/api/admin/users');
+-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
++      if (!res.ok) {
++        const body = await res.json().catch(() => ({}));
++        throw new Error(body.error ? `HTTP ${res.status}: ${body.error}` : `HTTP ${res.status}`);
++      }
+       setUsers(await res.json());
+     } catch (e) {
+       setFeedback({ type: 'err', msg: `Error cargando usuarios: ${e.message}` });
