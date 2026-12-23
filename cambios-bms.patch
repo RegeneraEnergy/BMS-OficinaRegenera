@@ -170,7 +170,7 @@ index 9739173..e8668b1 100644
 +}
 +.chart-zoom-reset:hover { background: #dbeafe; }
 diff --git a/src/components/HistoricalData.js b/src/components/HistoricalData.js
-index 7796f0d..cb3514a 100644
+index 7796f0d..cd702d9 100644
 --- a/src/components/HistoricalData.js
 +++ b/src/components/HistoricalData.js
 @@ -1,7 +1,7 @@
@@ -183,7 +183,60 @@ index 7796f0d..cb3514a 100644
  } from 'recharts';
  import './HistoricalData.css';
  import HVACControl from './HVACControl';
-@@ -212,7 +212,12 @@ export default function HistoricalData({ canControl = true, liveData }) {
+@@ -74,6 +74,24 @@ function smartGranularity(from, to) {
+   return '1y';
+ }
+ 
++// Series marcadas al abrir la pestaña Clima, en este orden
++const DEFAULT_CLIMA_FIELDS = [
++  'clima.tempTcoC',
++  'clima.tempAmbienteC',
++  'clima.tempExteriorC',
++  'clima.setTempDisplayC',
++  'clima.potenciaTotalkW',
++];
++
++// Si el origen no tiene ninguna de las anteriores, se marcan las 3 primeras
++function defaultClimaSelection(fields) {
++  const defaults = DEFAULT_CLIMA_FIELDS.filter(k => fields.includes(k));
++  return new Set(defaults.length ? defaults : fields.slice(0, 3));
++}
++
++// Las potencias (kW, kVAr; no las energías kWh/kVArh) van en el eje secundario
++const isPowerField = (key) => /(kW|kVAr)$/.test(key);
++
+ const COLOR_PALETTE = [
+   '#fbbf24','#60a5fa','#22d3ee','#f87171','#a78bfa','#34d399',
+   '#fb923c','#818cf8','#2dd4bf','#f43f5e','#c084fc','#4ade80',
+@@ -110,11 +128,14 @@ function climaSubgroup(fieldName) {
+ 
+ function prettifyKey(dotKey) {
+   const last = dotKey.split('.').pop();
+-  return last
++  // La unidad final se separa antes, para no partirla ("Totalk W", "M Wh")
++  const unit = last.match(/(kVArh|kVAr|[kK]Wh|MWh|kW)$/)?.[0] ?? '';
++  const name = last.slice(0, last.length - unit.length)
+     .replace(/([A-Z])/g, ' $1')
+     .replace(/[_-]/g, ' ')
+     .replace(/\b([a-z])/g, c => c.toUpperCase())
+     .trim();
++  return [name, unit.replace(/^K/, 'k')].filter(Boolean).join(' ');
+ }
+ 
+ function groupFromKey(dotKey) {
+@@ -125,7 +146,11 @@ function groupFromKey(dotKey) {
+   return g.charAt(0).toUpperCase() + g.slice(1);
+ }
+ 
++// Color propio para la potencia: el de la paleta se confunde con la temperatura exterior
++const FIELD_COLORS = { 'clima.potenciaTotalkW': '#1d4ed8' };
++
+ function fieldColor(key, allFields) {
++  if (FIELD_COLORS[key]) return FIELD_COLORS[key];
+   const idx = allFields.indexOf(key);
+   return COLOR_PALETTE[Math.max(0, idx) % COLOR_PALETTE.length];
+ }
+@@ -212,7 +237,12 @@ export default function HistoricalData({ canControl = true, liveData }) {
    const [tabFieldsLoading, setTabFieldsLoading] = useState(true);
  
    const [selectedFields, setSelectedFields]   = useState({ clima: new Set(), inversor: new Set() });
@@ -197,8 +250,12 @@ index 7796f0d..cb3514a 100644
  
    const [draftFrom, setDraftFrom]     = useState(toLocalInput(defaultFrom));
    const [draftTo,   setDraftTo]       = useState(toLocalInput(now));
-@@ -251,10 +256,6 @@ export default function HistoricalData({ canControl = true, liveData }) {
-         clima:    new Set(clima.slice(0, 3)),
+@@ -248,13 +278,9 @@ export default function HistoricalData({ canControl = true, liveData }) {
+       const inversor = inversorF.status === 'fulfilled' ? inversorF.value : [];
+       setTabFields({ clima, inversor });
+       setSelectedFields({
+-        clima:    new Set(clima.slice(0, 3)),
++        clima:    defaultClimaSelection(clima),
          inversor: new Set(inversor.slice(0, 3)),
        });
 -      setActiveGroup({
@@ -208,15 +265,17 @@ index 7796f0d..cb3514a 100644
        setTabFieldsLoading(false);
      }
      init().catch(() => { if (!cancelled) setTabFieldsLoading(false); });
-@@ -271,7 +272,6 @@ export default function HistoricalData({ canControl = true, liveData }) {
+@@ -270,8 +296,7 @@ export default function HistoricalData({ canControl = true, liveData }) {
+       .then(fields => {
          if (cancelled) return;
          setTabFields(prev => ({ ...prev, clima: fields }));
-         setSelectedFields(prev => ({ ...prev, clima: new Set(fields.slice(0, 3)) }));
+-        setSelectedFields(prev => ({ ...prev, clima: new Set(fields.slice(0, 3)) }));
 -        setActiveGroup(prev => ({ ...prev, clima: fields.length > 0 ? groupFromKey(fields[0]) : '' }));
++        setSelectedFields(prev => ({ ...prev, clima: defaultClimaSelection(fields) }));
        })
        .catch(() => {});
      return () => { cancelled = true; };
-@@ -357,15 +357,33 @@ export default function HistoricalData({ canControl = true, liveData }) {
+@@ -357,15 +382,33 @@ export default function HistoricalData({ canControl = true, liveData }) {
      setSelectedFields(prev => ({ ...prev, [activeTab]: new Set() }));
    }, [activeTab]);
  
@@ -253,7 +312,7 @@ index 7796f0d..cb3514a 100644
  
    const currentGroups = useMemo(() => {
      const groups = [...new Set(currentFields.map(groupFromKey))];
-@@ -379,9 +397,12 @@ export default function HistoricalData({ canControl = true, liveData }) {
+@@ -379,9 +422,12 @@ export default function HistoricalData({ canControl = true, liveData }) {
      });
    }, [currentFields]);
  
@@ -269,7 +328,7 @@ index 7796f0d..cb3514a 100644
  
    const activeMetrics = useMemo(() => (
      [...currentSelected]
-@@ -389,15 +410,50 @@ export default function HistoricalData({ canControl = true, liveData }) {
+@@ -389,15 +435,50 @@ export default function HistoricalData({ canControl = true, liveData }) {
        .map(k => ({ key: k, name: prettifyKey(k), color: fieldColor(k, currentFields) }))
    ), [currentSelected, currentFields]);
  
@@ -323,47 +382,73 @@ index 7796f0d..cb3514a 100644
  
    const pagedData  = histData.slice(page * pageSize, (page + 1) * pageSize);
    const totalPages = Math.ceil(histData.length / pageSize);
-@@ -417,10 +473,19 @@ export default function HistoricalData({ canControl = true, liveData }) {
-     const grid    = <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />;
+@@ -413,24 +494,46 @@ export default function HistoricalData({ canControl = true, liveData }) {
+         tick={{ fill: '#475569', fontSize: 10 }} tickLine={false}
+         axisLine={{ stroke: '#1e293b' }} interval={tickInterval} />
+     );
+-    const yAxis   = <YAxis tick={{ fill: '#475569', fontSize: 11 }} tickLine={false} axisLine={false} width={45} />;
+-    const grid    = <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />;
++    // Eje izquierdo para el resto de variables, derecho (secundario) para potencias
++    const axisOf    = (key) => (isPowerField(key) ? 'right' : 'left');
++    const hasLeft   = activeMetrics.some(m => axisOf(m.key) === 'left');
++    const powerKeys = activeMetrics.filter(m => axisOf(m.key) === 'right').map(m => m.key);
++    const mainAxis  = hasLeft ? 'left' : 'right'; // referencia para la rejilla y el zoom
++    const axisProps = { tick: { fill: '#475569', fontSize: 11 }, tickLine: false, axisLine: false };
++    const powerUnit = ['kW', 'kVAr'].filter(u => powerKeys.some(k => k.endsWith(u))).join(' / ');
++    const yAxis     = [
++      hasLeft && <YAxis key="left" yAxisId="left" width={45} {...axisProps} />,
++      powerKeys.length > 0 && (
++        <YAxis key="right" yAxisId="right" orientation="right" width={60} {...axisProps}
++          label={{ value: powerUnit, angle: 90, position: 'insideRight', fill: '#475569', fontSize: 11 }} />
++      ),
++    ];
++    const grid    = <CartesianGrid yAxisId={mainAxis} strokeDasharray="3 3" stroke="#1e293b" vertical={false} />;
      const tooltip = <Tooltip content={<CustomTooltip />} />;
      const legend  = <Legend wrapperStyle={{ paddingTop: '20px', fontSize: '12px', color: '#94a3b8' }} />;
 -    const common  = { data: displayData, margin: { top: 10, right: 30, left: 0, bottom: 0 } };
 +    const common  = {
 +      data: displayData,
-+      margin: { top: 10, right: 30, left: 0, bottom: 0 },
++      margin: { top: 10, right: powerKeys.length ? 0 : 30, left: 0, bottom: 0 },
 +      onMouseDown: onChartDown,
 +      onMouseMove: onChartMove,
 +    };
 +    // Rectángulo que se va dibujando mientras se arrastra
 +    const selection = drag && drag.a !== drag.b
-+      ? <ReferenceArea x1={drag.a} x2={drag.b} fill="#2563eb" fillOpacity={0.15} stroke="#2563eb" strokeOpacity={0.6} />
++      ? <ReferenceArea yAxisId={mainAxis} x1={drag.a} x2={drag.b} fill="#2563eb" fillOpacity={0.15} stroke="#2563eb" strokeOpacity={0.6} />
 +      : null;
  
      if (chartType === 'bar') return (
 -      <BarChart {...common}>{grid}{xAxis}{yAxis}{tooltip}{legend}
 +      <BarChart {...common}>{grid}{xAxis}{yAxis}{tooltip}{legend}{selection}
          {activeMetrics.map(m => (
-           <Bar key={m.key} dataKey={m.key} name={m.name} fill={m.color} opacity={0.8} radius={[2,2,0,0]} />
+-          <Bar key={m.key} dataKey={m.key} name={m.name} fill={m.color} opacity={0.8} radius={[2,2,0,0]} />
++          <Bar key={m.key} yAxisId={axisOf(m.key)} dataKey={m.key} name={m.name} fill={m.color} opacity={0.8} radius={[2,2,0,0]} />
          ))}
-@@ -428,7 +493,7 @@ export default function HistoricalData({ canControl = true, liveData }) {
+       </BarChart>
      );
  
      if (chartType === 'line') return (
 -      <LineChart {...common}>{grid}{xAxis}{yAxis}{tooltip}{legend}
 +      <LineChart {...common}>{grid}{xAxis}{yAxis}{tooltip}{legend}{selection}
          {activeMetrics.map(m => (
-           <Line key={m.key} type="monotone" dataKey={m.key} name={m.name}
+-          <Line key={m.key} type="monotone" dataKey={m.key} name={m.name}
++          <Line key={m.key} yAxisId={axisOf(m.key)} type="monotone" dataKey={m.key} name={m.name}
              stroke={m.color} strokeWidth={2} dot={false} activeDot={{ r: 4 }} connectNulls={false} />
-@@ -446,7 +511,7 @@ export default function HistoricalData({ canControl = true, liveData }) {
+         ))}
+       </LineChart>
+@@ -446,9 +549,9 @@ export default function HistoricalData({ canControl = true, liveData }) {
              </linearGradient>
            ))}
          </defs>
 -        {grid}{xAxis}{yAxis}{tooltip}{legend}
 +        {grid}{xAxis}{yAxis}{tooltip}{legend}{selection}
          {activeMetrics.map(m => (
-           <Area key={m.key} type="monotone" dataKey={m.key} name={m.name}
+-          <Area key={m.key} type="monotone" dataKey={m.key} name={m.name}
++          <Area key={m.key} yAxisId={axisOf(m.key)} type="monotone" dataKey={m.key} name={m.name}
              stroke={m.color} strokeWidth={2} fill={`url(#grad-${m.key})`}
-@@ -582,20 +647,58 @@ export default function HistoricalData({ canControl = true, liveData }) {
+             dot={false} activeDot={{ r: 4 }} connectNulls={false} />
+         ))}
+@@ -582,20 +685,58 @@ export default function HistoricalData({ canControl = true, liveData }) {
            <div className="fields-loading-msg">No se encontraron variables para este origen.</div>
          ) : (
            <>
@@ -436,7 +521,7 @@ index 7796f0d..cb3514a 100644
                {activeTab !== 'clima' && (
                  <div className="selector-actions">
                    <button className="clima-group-btn select-all-btn" onClick={selectAll}>
-@@ -605,25 +708,6 @@ export default function HistoricalData({ canControl = true, liveData }) {
+@@ -605,25 +746,6 @@ export default function HistoricalData({ canControl = true, liveData }) {
                  </div>
                )}
              </div>
@@ -462,7 +547,7 @@ index 7796f0d..cb3514a 100644
            </>
          )}
        </div>
-@@ -641,7 +725,26 @@ export default function HistoricalData({ canControl = true, liveData }) {
+@@ -641,7 +763,26 @@ export default function HistoricalData({ canControl = true, liveData }) {
  
        {/* Contenido */}
        {!showTable ? (
