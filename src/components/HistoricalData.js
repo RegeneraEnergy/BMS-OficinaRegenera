@@ -1,7 +1,8 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   LineChart, Line, AreaChart, Area, BarChart, Bar,
-  XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ReferenceArea,
+  XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
+  usePlotArea, useXAxisInverseDataSnapScale, useYAxisInverseScale,
 } from 'recharts';
 import './HistoricalData.css';
 import HVACControl from './HVACControl';
@@ -91,6 +92,36 @@ function defaultClimaSelection(fields) {
 
 // Las potencias (kW, kVAr; no las energías kWh/kVArh) van en el eje secundario
 const isPowerField = (key) => /(kW|kVAr)$/.test(key);
+
+// Unidad según el final del nombre del campo ('' si no tiene: COP, factor de potencia, estados…)
+const FIELD_UNITS = [
+  [/kVArh$/, 'kVArh'], [/kVAr$/, 'kVAr'], [/[kK]Wh$/, 'kWh'], [/MWh$/, 'MWh'], [/kW$/, 'kW'],
+  [/M3h$/, 'm³/h'], [/Ppm$/, 'ppm'], [/Rpm$/, 'rpm'], [/Bar$/, 'bar'], [/Hz$/, 'Hz'],
+  [/Pct$/, '%'], [/Ah$/, 'Ah'],
+  [/[a-z0-9]W$/, 'W'], [/[a-z0-9]V$/, 'V'], [/[a-z0-9]A$/, 'A'], [/[a-z0-9]C$/, '°C'],
+];
+const fieldUnit = (key) => FIELD_UNITS.find(([re]) => re.test(key))?.[1] ?? '';
+
+// Marcas "redondas" (pasos de 1, 2, 2,5 o 5) dentro de un rango ampliado arbitrario
+function niceTicks([min, max], count = 6) {
+  const raw  = (max - min) / count;
+  const pow  = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * pow).find(v => v >= raw);
+  const ticks = [];
+  for (let v = Math.ceil(min / step) * step; v <= max + step * 1e-6; v += step) ticks.push(+v.toFixed(6));
+  return ticks;
+}
+
+// Se coloca dentro de la gráfica y guarda en `geomRef` el área de dibujo y las escalas
+// inversas (píxel → dato), que hacen falta para traducir el rectángulo de zoom.
+function ChartGeometry({ geomRef }) {
+  const plot  = usePlotArea();
+  const xAt   = useXAxisInverseDataSnapScale();
+  const left  = useYAxisInverseScale('left');
+  const right = useYAxisInverseScale('right');
+  useEffect(() => { geomRef.current = { plot, xAt, left, right }; });
+  return null;
+}
 
 const COLOR_PALETTE = [
   '#fbbf24','#60a5fa','#22d3ee','#f87171','#a78bfa','#34d399',
@@ -239,10 +270,12 @@ export default function HistoricalData({ canControl = true, liveData }) {
   const [selectedFields, setSelectedFields]   = useState({ clima: new Set(), inversor: new Set() });
   const [openGroup, setOpenGroup]             = useState(null); // grupo cuyo desplegable está abierto
   const selectorRef = useRef(null);
-  // Zoom por arrastre: `zoom` = tramo ampliado { from, to } (ms) | null; `drag` = rectángulo en dibujo
+  // Zoom por rectángulo: `zoom` = { x: {from, to} (ms) | null, left: [min, max] | null, right: … }
+  // `drag` = rectángulo en dibujo, en píxeles relativos a la gráfica
   const [zoom, setZoom] = useState(null);
-  const [drag, setDrag] = useState(null); // { a, b } — etiquetas (datetime) de inicio y fin del arrastre
-  const dragRef = useRef(null);
+  const [drag, setDrag] = useState(null);
+  const plotRef = useRef(null); // contenedor de la gráfica
+  const geomRef = useRef(null); // lo rellena <ChartGeometry>
 
   const [draftFrom, setDraftFrom]     = useState(toLocalInput(defaultFrom));
   const [draftTo,   setDraftTo]       = useState(toLocalInput(now));
@@ -436,49 +469,88 @@ export default function HistoricalData({ canControl = true, liveData }) {
   ), [currentSelected, currentFields]);
 
   // Al cargar datos nuevos (otro rango, granularidad o pestaña) el zoom deja de tener sentido
-  useEffect(() => { setZoom(null); dragRef.current = null; setDrag(null); }, [histData]);
-
-  // El arrastre se guarda en una ref (además de en el estado, que es lo que se dibuja)
-  // para que un clic muy rápido no pueda soltar el botón antes de que se entere el efecto.
-  const updateDrag = (next) => { dragRef.current = next; setDrag(next); };
-
-  // Termina el arrastre al soltar el botón, también si se suelta fuera de la gráfica
+  useEffect(() => { setZoom(null); setDrag(null); }, [histData]);
+  // Al cambiar las series, los rangos verticales pueden dejarlas fuera: solo se conserva el de tiempo
   useEffect(() => {
-    const onUp = () => {
-      const d = dragRef.current;
-      if (!d) return;
-      updateDrag(null);
-      const t1 = new Date(d.a).getTime();
-      const t2 = new Date(d.b).getTime();
-      if (isNaN(t1) || isNaN(t2) || t1 === t2) return; // simple clic: no es una selección
-      setZoom({ from: Math.min(t1, t2), to: Math.max(t1, t2) });
-    };
-    window.addEventListener('mouseup', onUp);
-    return () => window.removeEventListener('mouseup', onUp);
-  }, []);
+    setZoom(z => (z?.x ? { x: z.x, left: null, right: null } : null));
+  }, [currentSelected]);
 
-  const onChartDown = (e, ev) => {
-    if (ev?.button > 0 || e?.activeLabel == null) return; // solo botón izquierdo
-    updateDrag({ a: e.activeLabel, b: e.activeLabel });
+  // Posición del ratón en la gráfica, limitada al área de dibujo
+  const pointIn = (e) => {
+    const { plot } = geomRef.current ?? {};
+    const box = plotRef.current?.getBoundingClientRect();
+    if (!plot || !box) return null;
+    const x = e.clientX - box.left;
+    const y = e.clientY - box.top;
+    return {
+      x: Math.min(Math.max(x, plot.x), plot.x + plot.width),
+      y: Math.min(Math.max(y, plot.y), plot.y + plot.height),
+      inside: x >= plot.x && x <= plot.x + plot.width && y >= plot.y && y <= plot.y + plot.height,
+    };
   };
-  const onChartMove = (e) => {
-    const d = dragRef.current;
-    if (!d || e?.activeLabel == null || d.b === e.activeLabel) return;
-    updateDrag({ ...d, b: e.activeLabel });
+
+  // Convierte el rectángulo dibujado en rangos de tiempo y de cada eje vertical.
+  // Un arrastre casi horizontal solo amplía el tiempo; uno casi vertical, solo los valores.
+  const applyZoom = ({ x0, y0, x1, y1 }) => {
+    const { xAt, left, right } = geomRef.current ?? {};
+    const MIN_PX = 8;
+    let x = null;
+    if (Math.abs(x1 - x0) >= MIN_PX && xAt) {
+      const t1 = new Date(xAt(Math.min(x0, x1))).getTime();
+      const t2 = new Date(xAt(Math.max(x0, x1))).getTime();
+      if (!isNaN(t1) && !isNaN(t2) && t1 !== t2) x = { from: Math.min(t1, t2), to: Math.max(t1, t2) };
+    }
+    const rangeOf = (scale) => {
+      if (Math.abs(y1 - y0) < MIN_PX || !scale) return null;
+      const v = [Number(scale(y0)), Number(scale(y1))].sort((a, b) => a - b);
+      return v.every(Number.isFinite) && v[0] < v[1] ? v.map(n => +n.toFixed(3)) : null;
+    };
+    const l = rangeOf(left);
+    const r = rangeOf(right);
+    if (!x && !l && !r) return; // simple clic: no es una selección
+    setZoom(prev => ({ x: x ?? prev?.x ?? null, left: l ?? prev?.left ?? null, right: r ?? prev?.right ?? null }));
+  };
+
+  const onPlotMouseDown = (e) => {
+    // Doble clic = quitar zoom. Se mira aquí (detail === 2) porque Recharts repinta el trazo
+    // bajo el cursor y el navegador no llega a emitir el evento dblclick.
+    if (e.detail === 2) { setZoom(null); return; }
+    if (e.button !== 0) return;
+    const start = pointIn(e);
+    if (!start?.inside) return;
+    e.preventDefault(); // evita seleccionar texto al arrastrar
+
+    // Los escuchadores van en window para seguir el arrastre aunque salga de la gráfica
+    let rect = { x0: start.x, y0: start.y, x1: start.x, y1: start.y };
+    const onMove = (ev) => {
+      const p = pointIn(ev);
+      if (!p) return;
+      rect = { ...rect, x1: p.x, y1: p.y };
+      setDrag(rect);
+    };
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      setDrag(null);
+      applyZoom(rect);
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
   };
 
   // El servidor ya agregó: solo limitamos el nº de puntos en el gráfico.
   // Con zoom se parte de los datos completos del tramo, así que aparece más detalle.
   const displayData  = useMemo(() => {
-    let data = zoom
-      ? histData.filter(r => { const t = new Date(r.datetime).getTime(); return t >= zoom.from && t <= zoom.to; })
+    const range = zoom?.x;
+    let data = range
+      ? histData.filter(r => { const t = new Date(r.datetime).getTime(); return t >= range.from && t <= range.to; })
       : histData;
     if (data.length > 500) {
       const step = Math.ceil(data.length / 500);
       data = data.filter((_, i) => i % step === 0);
     }
     return insertGapNulls(data);
-  }, [histData, zoom]);
+  }, [histData, zoom?.x]);
 
   const pagedData  = histData.slice(page * pageSize, (page + 1) * pageSize);
   const totalPages = Math.ceil(histData.length / pageSize);
@@ -499,31 +571,40 @@ export default function HistoricalData({ canControl = true, liveData }) {
     const hasLeft   = activeMetrics.some(m => axisOf(m.key) === 'left');
     const powerKeys = activeMetrics.filter(m => axisOf(m.key) === 'right').map(m => m.key);
     const mainAxis  = hasLeft ? 'left' : 'right'; // referencia para la rejilla y el zoom
-    const axisProps = { tick: { fill: '#475569', fontSize: 11 }, tickLine: false, axisLine: false };
+    const axisProps = {
+      tick: { fill: '#475569', fontSize: 11 }, tickLine: false, axisLine: false,
+      tickFormatter: v => +Number(v).toFixed(2),
+    };
+    // Con zoom vertical el eje se fija al rango dibujado y se recorta lo que quede fuera
+    const zoomProps = (side) => (zoom?.[side]
+      ? { type: 'number', domain: zoom[side], allowDataOverflow: true, ticks: niceTicks(zoom[side]) }
+      : {});
+    const axisLabel = (value, side) => (value ? {
+      value, angle: side === 'left' ? -90 : 90, position: side === 'left' ? 'insideLeft' : 'insideRight',
+      fill: '#475569', fontSize: 11,
+    } : undefined);
+    // Unidad del eje izquierdo: la de la primera variable seleccionada de ese eje
+    const firstLeft = activeMetrics.find(m => axisOf(m.key) === 'left');
+    const leftUnit  = firstLeft ? fieldUnit(firstLeft.key) : '';
     const powerUnit = ['kW', 'kVAr'].filter(u => powerKeys.some(k => k.endsWith(u))).join(' / ');
     const yAxis     = [
-      hasLeft && <YAxis key="left" yAxisId="left" width={45} {...axisProps} />,
+      hasLeft && (
+        <YAxis key="left" yAxisId="left" width={55} {...axisProps} {...zoomProps('left')}
+          label={axisLabel(leftUnit, 'left')} />
+      ),
       powerKeys.length > 0 && (
-        <YAxis key="right" yAxisId="right" orientation="right" width={60} {...axisProps}
-          label={{ value: powerUnit, angle: 90, position: 'insideRight', fill: '#475569', fontSize: 11 }} />
+        <YAxis key="right" yAxisId="right" orientation="right" width={60} {...axisProps} {...zoomProps('right')}
+          label={axisLabel(powerUnit, 'right')} />
       ),
     ];
     const grid    = <CartesianGrid yAxisId={mainAxis} strokeDasharray="3 3" stroke="#1e293b" vertical={false} />;
     const tooltip = <Tooltip content={<CustomTooltip />} />;
     const legend  = <Legend wrapperStyle={{ paddingTop: '20px', fontSize: '12px', color: '#94a3b8' }} />;
-    const common  = {
-      data: displayData,
-      margin: { top: 10, right: powerKeys.length ? 0 : 30, left: 0, bottom: 0 },
-      onMouseDown: onChartDown,
-      onMouseMove: onChartMove,
-    };
-    // Rectángulo que se va dibujando mientras se arrastra
-    const selection = drag && drag.a !== drag.b
-      ? <ReferenceArea yAxisId={mainAxis} x1={drag.a} x2={drag.b} fill="#2563eb" fillOpacity={0.15} stroke="#2563eb" strokeOpacity={0.6} />
-      : null;
+    const common  = { data: displayData, margin: { top: 10, right: powerKeys.length ? 0 : 30, left: 0, bottom: 0 } };
+    const geometry = <ChartGeometry geomRef={geomRef} />;
 
     if (chartType === 'bar') return (
-      <BarChart {...common}>{grid}{xAxis}{yAxis}{tooltip}{legend}{selection}
+      <BarChart {...common}>{grid}{xAxis}{yAxis}{tooltip}{legend}{geometry}
         {activeMetrics.map(m => (
           <Bar key={m.key} yAxisId={axisOf(m.key)} dataKey={m.key} name={m.name} fill={m.color} opacity={0.8} radius={[2,2,0,0]} />
         ))}
@@ -531,7 +612,7 @@ export default function HistoricalData({ canControl = true, liveData }) {
     );
 
     if (chartType === 'line') return (
-      <LineChart {...common}>{grid}{xAxis}{yAxis}{tooltip}{legend}{selection}
+      <LineChart {...common}>{grid}{xAxis}{yAxis}{tooltip}{legend}{geometry}
         {activeMetrics.map(m => (
           <Line key={m.key} yAxisId={axisOf(m.key)} type="monotone" dataKey={m.key} name={m.name}
             stroke={m.color} strokeWidth={2} dot={false} activeDot={{ r: 4 }} connectNulls={false} />
@@ -549,7 +630,7 @@ export default function HistoricalData({ canControl = true, liveData }) {
             </linearGradient>
           ))}
         </defs>
-        {grid}{xAxis}{yAxis}{tooltip}{legend}{selection}
+        {grid}{xAxis}{yAxis}{tooltip}{legend}{geometry}
         {activeMetrics.map(m => (
           <Area key={m.key} yAxisId={axisOf(m.key)} type="monotone" dataKey={m.key} name={m.name}
             stroke={m.color} strokeWidth={2} fill={`url(#grad-${m.key})`}
@@ -558,6 +639,15 @@ export default function HistoricalData({ canControl = true, liveData }) {
       </AreaChart>
     );
   };
+
+  // Texto con los rangos ampliados: tiempo y, si los hay, valores de cada eje
+  const zoomLabel = zoom && [
+    zoom.x && `${formatDatetime(new Date(zoom.x.from).toISOString())} — ${formatDatetime(new Date(zoom.x.to).toISOString())}`,
+    ...['left', 'right'].map(side => {
+      const first = activeMetrics.find(m => isPowerField(m.key) === (side === 'right'));
+      return zoom[side] && first && `${+zoom[side][0].toFixed(1)} a ${+zoom[side][1].toFixed(1)} ${fieldUnit(first.key)}`.trim();
+    }),
+  ].filter(Boolean).join(' · ');
 
   /* ── Render ─────────────────────────────────────────────────────────────── */
   return (
@@ -763,23 +853,16 @@ export default function HistoricalData({ canControl = true, liveData }) {
 
       {/* Contenido */}
       {!showTable ? (
-        <div
-          className={`chart-container ${drag ? 'dragging' : ''}`}
-          // Doble clic = quitar zoom. Se mira en mousedown (detail === 2) porque Recharts repinta
-          // el trazo bajo el cursor y el navegador no llega a emitir el evento dblclick.
-          onMouseDown={e => { if (e.detail === 2) setZoom(null); }}
-        >
+        <div className="chart-container">
           {!loading && histData.length > 0 && (
             <div className="chart-zoom-bar">
               {zoom ? (
                 <>
-                  <span className="chart-zoom-range">
-                    🔍 {formatDatetime(new Date(zoom.from).toISOString())} — {formatDatetime(new Date(zoom.to).toISOString())}
-                  </span>
+                  <span className="chart-zoom-range">🔍 {zoomLabel}</span>
                   <button className="chart-zoom-reset" onClick={() => setZoom(null)}>↺ Restablecer zoom</button>
                 </>
               ) : (
-                <span className="chart-zoom-hint">Arrastra sobre la gráfica para ampliar un tramo</span>
+                <span className="chart-zoom-hint">Dibuja un rectángulo sobre la gráfica para ampliar</span>
               )}
             </div>
           )}
@@ -788,9 +871,19 @@ export default function HistoricalData({ canControl = true, liveData }) {
           ) : histData.length === 0 ? (
             <div className="chart-loading">Sin datos en el rango seleccionado.</div>
           ) : (
-            <ResponsiveContainer width="100%" height={420}>
-              {renderChart()}
-            </ResponsiveContainer>
+            <div className="chart-plot" ref={plotRef} onMouseDown={onPlotMouseDown}>
+              <ResponsiveContainer width="100%" height={420}>
+                {renderChart()}
+              </ResponsiveContainer>
+              {drag && (
+                <div className="chart-zoom-rect" style={{
+                  left:   Math.min(drag.x0, drag.x1),
+                  top:    Math.min(drag.y0, drag.y1),
+                  width:  Math.abs(drag.x1 - drag.x0),
+                  height: Math.abs(drag.y1 - drag.y0),
+                }} />
+              )}
+            </div>
           )}
         </div>
       ) : (

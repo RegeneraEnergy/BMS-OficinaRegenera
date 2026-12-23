@@ -786,7 +786,13 @@
 .series-pill.on { font-weight: 700; }
 
 /* ── Zoom por arrastre ─────────────────────────────────────────────────────── */
-.chart-container.dragging { user-select: none; cursor: col-resize; }
+.chart-plot { position: relative; cursor: crosshair; }
+.chart-zoom-rect {
+  position: absolute;
+  pointer-events: none;
+  background: rgba(37, 99, 235, 0.15);
+  border: 1px solid rgba(37, 99, 235, 0.7);
+}
 .chart-zoom-bar {
   display: flex;
   align-items: center;
