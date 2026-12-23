@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   LineChart, Line, AreaChart, Area, BarChart, Bar,
-  XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer,
+  XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, ReferenceArea,
 } from 'recharts';
 import './HistoricalData.css';
 import HVACControl from './HVACControl';
@@ -214,6 +214,10 @@ export default function HistoricalData({ canControl = true, liveData }) {
   const [selectedFields, setSelectedFields]   = useState({ clima: new Set(), inversor: new Set() });
   const [openGroup, setOpenGroup]             = useState(null); // grupo cuyo desplegable está abierto
   const selectorRef = useRef(null);
+  // Zoom por arrastre: `zoom` = tramo ampliado { from, to } (ms) | null; `drag` = rectángulo en dibujo
+  const [zoom, setZoom] = useState(null);
+  const [drag, setDrag] = useState(null); // { a, b } — etiquetas (datetime) de inicio y fin del arrastre
+  const dragRef = useRef(null);
 
   const [draftFrom, setDraftFrom]     = useState(toLocalInput(defaultFrom));
   const [draftTo,   setDraftTo]       = useState(toLocalInput(now));
@@ -406,15 +410,50 @@ export default function HistoricalData({ canControl = true, liveData }) {
       .map(k => ({ key: k, name: prettifyKey(k), color: fieldColor(k, currentFields) }))
   ), [currentSelected, currentFields]);
 
-  // El servidor ya agregó: solo limitamos el nº de puntos en el gráfico
+  // Al cargar datos nuevos (otro rango, granularidad o pestaña) el zoom deja de tener sentido
+  useEffect(() => { setZoom(null); dragRef.current = null; setDrag(null); }, [histData]);
+
+  // El arrastre se guarda en una ref (además de en el estado, que es lo que se dibuja)
+  // para que un clic muy rápido no pueda soltar el botón antes de que se entere el efecto.
+  const updateDrag = (next) => { dragRef.current = next; setDrag(next); };
+
+  // Termina el arrastre al soltar el botón, también si se suelta fuera de la gráfica
+  useEffect(() => {
+    const onUp = () => {
+      const d = dragRef.current;
+      if (!d) return;
+      updateDrag(null);
+      const t1 = new Date(d.a).getTime();
+      const t2 = new Date(d.b).getTime();
+      if (isNaN(t1) || isNaN(t2) || t1 === t2) return; // simple clic: no es una selección
+      setZoom({ from: Math.min(t1, t2), to: Math.max(t1, t2) });
+    };
+    window.addEventListener('mouseup', onUp);
+    return () => window.removeEventListener('mouseup', onUp);
+  }, []);
+
+  const onChartDown = (e, ev) => {
+    if (ev?.button > 0 || e?.activeLabel == null) return; // solo botón izquierdo
+    updateDrag({ a: e.activeLabel, b: e.activeLabel });
+  };
+  const onChartMove = (e) => {
+    const d = dragRef.current;
+    if (!d || e?.activeLabel == null || d.b === e.activeLabel) return;
+    updateDrag({ ...d, b: e.activeLabel });
+  };
+
+  // El servidor ya agregó: solo limitamos el nº de puntos en el gráfico.
+  // Con zoom se parte de los datos completos del tramo, así que aparece más detalle.
   const displayData  = useMemo(() => {
-    let data = histData;
+    let data = zoom
+      ? histData.filter(r => { const t = new Date(r.datetime).getTime(); return t >= zoom.from && t <= zoom.to; })
+      : histData;
     if (data.length > 500) {
       const step = Math.ceil(data.length / 500);
       data = data.filter((_, i) => i % step === 0);
     }
     return insertGapNulls(data);
-  }, [histData]);
+  }, [histData, zoom]);
 
   const pagedData  = histData.slice(page * pageSize, (page + 1) * pageSize);
   const totalPages = Math.ceil(histData.length / pageSize);
@@ -434,10 +473,19 @@ export default function HistoricalData({ canControl = true, liveData }) {
     const grid    = <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" vertical={false} />;
     const tooltip = <Tooltip content={<CustomTooltip />} />;
     const legend  = <Legend wrapperStyle={{ paddingTop: '20px', fontSize: '12px', color: '#94a3b8' }} />;
-    const common  = { data: displayData, margin: { top: 10, right: 30, left: 0, bottom: 0 } };
+    const common  = {
+      data: displayData,
+      margin: { top: 10, right: 30, left: 0, bottom: 0 },
+      onMouseDown: onChartDown,
+      onMouseMove: onChartMove,
+    };
+    // Rectángulo que se va dibujando mientras se arrastra
+    const selection = drag && drag.a !== drag.b
+      ? <ReferenceArea x1={drag.a} x2={drag.b} fill="#2563eb" fillOpacity={0.15} stroke="#2563eb" strokeOpacity={0.6} />
+      : null;
 
     if (chartType === 'bar') return (
-      <BarChart {...common}>{grid}{xAxis}{yAxis}{tooltip}{legend}
+      <BarChart {...common}>{grid}{xAxis}{yAxis}{tooltip}{legend}{selection}
         {activeMetrics.map(m => (
           <Bar key={m.key} dataKey={m.key} name={m.name} fill={m.color} opacity={0.8} radius={[2,2,0,0]} />
         ))}
@@ -445,7 +493,7 @@ export default function HistoricalData({ canControl = true, liveData }) {
     );
 
     if (chartType === 'line') return (
-      <LineChart {...common}>{grid}{xAxis}{yAxis}{tooltip}{legend}
+      <LineChart {...common}>{grid}{xAxis}{yAxis}{tooltip}{legend}{selection}
         {activeMetrics.map(m => (
           <Line key={m.key} type="monotone" dataKey={m.key} name={m.name}
             stroke={m.color} strokeWidth={2} dot={false} activeDot={{ r: 4 }} connectNulls={false} />
@@ -463,7 +511,7 @@ export default function HistoricalData({ canControl = true, liveData }) {
             </linearGradient>
           ))}
         </defs>
-        {grid}{xAxis}{yAxis}{tooltip}{legend}
+        {grid}{xAxis}{yAxis}{tooltip}{legend}{selection}
         {activeMetrics.map(m => (
           <Area key={m.key} type="monotone" dataKey={m.key} name={m.name}
             stroke={m.color} strokeWidth={2} fill={`url(#grad-${m.key})`}
@@ -677,7 +725,26 @@ export default function HistoricalData({ canControl = true, liveData }) {
 
       {/* Contenido */}
       {!showTable ? (
-        <div className="chart-container">
+        <div
+          className={`chart-container ${drag ? 'dragging' : ''}`}
+          // Doble clic = quitar zoom. Se mira en mousedown (detail === 2) porque Recharts repinta
+          // el trazo bajo el cursor y el navegador no llega a emitir el evento dblclick.
+          onMouseDown={e => { if (e.detail === 2) setZoom(null); }}
+        >
+          {!loading && histData.length > 0 && (
+            <div className="chart-zoom-bar">
+              {zoom ? (
+                <>
+                  <span className="chart-zoom-range">
+                    🔍 {formatDatetime(new Date(zoom.from).toISOString())} — {formatDatetime(new Date(zoom.to).toISOString())}
+                  </span>
+                  <button className="chart-zoom-reset" onClick={() => setZoom(null)}>↺ Restablecer zoom</button>
+                </>
+              ) : (
+                <span className="chart-zoom-hint">Arrastra sobre la gráfica para ampliar un tramo</span>
+              )}
+            </div>
+          )}
           {loading ? (
             <div className="chart-loading">Cargando datos…</div>
           ) : histData.length === 0 ? (

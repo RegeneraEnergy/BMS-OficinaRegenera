@@ -784,3 +784,27 @@
 }
 .series-pill:hover:not(.on) { background: #e2e8f0; color: #64748b; }
 .series-pill.on { font-weight: 700; }
+
+/* ── Zoom por arrastre ─────────────────────────────────────────────────────── */
+.chart-container.dragging { user-select: none; cursor: col-resize; }
+.chart-zoom-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  min-height: 26px;
+  padding: 0 14px 6px;
+}
+.chart-zoom-hint  { font-size: 0.72rem; color: #94a3b8; }
+.chart-zoom-range { font-size: 0.74rem; font-weight: 600; color: #334155; }
+.chart-zoom-reset {
+  padding: 4px 12px;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #1d4ed8;
+  cursor: pointer;
+}
+.chart-zoom-reset:hover { background: #dbeafe; }
